@@ -268,7 +268,16 @@ namespace TheLastBullet.Core
             };
             State = new GameState
             {
-                Phase = GamePhase.Playing,
+                // Phase stays Menu until the run is fully set up below.
+                // It used to be set to Playing HERE, before SpawnPlayer,
+                // the arena build and the wave queue — so if any of those
+                // steps threw, the game was left half-started: phase stuck
+                // at Playing, menu still up, touches spawning stuck
+                // joysticks (the build-18 PLAY freeze). LevelDirector sets
+                // Phase = Playing at the end of StartLevel / StartEndless /
+                // SetupLevelRun, so every start path still ends up Playing —
+                // but only once setup has actually succeeded.
+                Phase = GamePhase.Menu,
                 Mode = mode,
                 MapId = mapId,
                 Level = CurrentLevel != null ? CurrentLevel.Level : 1,

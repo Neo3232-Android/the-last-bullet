@@ -57,6 +57,10 @@ namespace TheLastBullet.UI
             if (gm != null) gm.State.Phase = GamePhase.Menu;
             if (_canvas != null) _canvas.gameObject.SetActive(true);
             if (_hud != null) _hud.Hide();
+            // No stick visual may survive into the menu (build 18: touches
+            // during a half-started run left bases/knobs stuck on screen).
+            var sticks = TwinStickInput.Instance;
+            if (sticks != null) sticks.HideVisuals();
             // Daily housekeeping: fresh missions when the day turns over, and
             // today's login reward if it has not been claimed yet.
             var save = SaveSystem.Instance;
@@ -83,8 +87,37 @@ namespace TheLastBullet.UI
             if (gm == null || _canvas == null) return;
             bool inRun = gm.State.Phase == GamePhase.Playing || gm.State.Phase == GamePhase.BetweenWaves;
             if (inRun && _canvas.gameObject.activeSelf) _canvas.gameObject.SetActive(false);
-            if (gm.State.Phase == GamePhase.Menu && !_canvas.gameObject.activeSelf)
-                _canvas.gameObject.SetActive(true);
+            if (gm.State.Phase == GamePhase.Menu)
+            {
+                if (!_canvas.gameObject.activeSelf) _canvas.gameObject.SetActive(true);
+                // Safety net: the menu-reactivation path used to leave the
+                // HUD (and the twin sticks) visible over the menu — the
+                // build-18 screenshot showed health bar, coins, pause and
+                // build buttons on top of the menu. Never again: while the
+                // phase is Menu, the HUD stays hidden and the sticks stay off.
+                if (_hud != null && _hud.IsShown) _hud.Hide();
+                var sticks = TwinStickInput.Instance;
+                if (sticks != null) sticks.HideVisuals();
+            }
+        }
+
+        /// <summary>Run a start action; if it throws, the run never started,
+        /// so restore the menu instead of leaving the game half-started
+        /// (phase stuck at Playing with the menu still up — the build-18
+        /// PLAY freeze). Returns true when the run started.</summary>
+        private bool TryStart(System.Action start)
+        {
+            try
+            {
+                start();
+                return true;
+            }
+            catch (System.Exception e)
+            {
+                Debug.LogError("[MenuController] Run failed to start: " + e.Message);
+                ShowMenu();
+                return false;
+            }
         }
 
         private void Build()
@@ -97,98 +130,136 @@ namespace TheLastBullet.UI
             var scaler = canvasGo.AddComponent<CanvasScaler>();
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
             scaler.referenceResolution = new Vector2(720, 1280);
+            // Match width so the 720-wide menu fits the phone's width
+            // exactly; the old match 0.5 scaled ~1.95x on a tall phone and
+            // the menu ran off the right edge.
+            scaler.matchWidthOrHeight = 0f;
             canvasGo.AddComponent<GraphicRaycaster>();
 
-            // Full-screen backdrop so the menu is not bare black. Added
-            // first so it sits behind everything; raycastTarget off so it
-            // never eats taps meant for the buttons.
+            // Full-screen backdrop: a procedural vertical gradient (deep
+            // navy at the top fading to near-black) plus a soft vignette,
+            // both generated at runtime — no image assets in the repo.
             var bgGo = new GameObject("Backdrop");
             bgGo.transform.SetParent(canvasGo.transform, false);
             var bgRt = bgGo.AddComponent<RectTransform>();
             bgRt.anchorMin = Vector2.zero; bgRt.anchorMax = Vector2.one;
             bgRt.offsetMin = Vector2.zero; bgRt.offsetMax = Vector2.zero;
             var bg = bgGo.AddComponent<Image>();
-            bg.color = new Color(0.04f, 0.04f, 0.07f, 1f);
+            bg.sprite = Sprite.Create(
+                MakeVerticalGradientTexture(
+                    new Color(0.10f, 0.11f, 0.20f), new Color(0.02f, 0.02f, 0.04f), 4, 256),
+                new Rect(0f, 0f, 4f, 256f), new Vector2(0.5f, 0.5f), 100f);
+            bg.color = Color.white;
             bg.raycastTarget = false;
 
-            var title = MakeText(canvasGo.transform, "THE LAST BULLET", new Vector2(0, -40),
-                new Vector2(700, 70), TextAnchor.UpperCenter);
-            title.fontSize = 52;
+            var vigGo = new GameObject("Vignette");
+            vigGo.transform.SetParent(canvasGo.transform, false);
+            var vigRt = vigGo.AddComponent<RectTransform>();
+            vigRt.anchorMin = Vector2.zero; vigRt.anchorMax = Vector2.one;
+            vigRt.offsetMin = Vector2.zero; vigRt.offsetMax = Vector2.zero;
+            var vig = vigGo.AddComponent<Image>();
+            vig.sprite = Sprite.Create(MakeVignetteTexture(256),
+                new Rect(0f, 0f, 256f, 256f), new Vector2(0.5f, 0.5f), 100f);
+            vig.color = Color.white;
+            vig.raycastTarget = false;
+
+            var title = MakeText(canvasGo.transform, "THE LAST BULLET", new Vector2(0, -24),
+                new Vector2(700, 76), TextAnchor.UpperCenter);
+            title.fontSize = 64;
             title.color = new Color(1f, 0.84f, 0f);
-            MakeText(canvasGo.transform, "20 maps. 200 levels. Survive.", new Vector2(0, -110),
+            // Thin gold rule under the title.
+            var ruleGo = new GameObject("TitleRule");
+            ruleGo.transform.SetParent(canvasGo.transform, false);
+            var ruleRt = ruleGo.AddComponent<RectTransform>();
+            ruleRt.anchorMin = new Vector2(0.5f, 1f); ruleRt.anchorMax = new Vector2(0.5f, 1f);
+            ruleRt.anchoredPosition = new Vector2(0, -104);
+            ruleRt.sizeDelta = new Vector2(560, 3);
+            ruleRt.pivot = new Vector2(0.5f, 1f);
+            var rule = ruleGo.AddComponent<Image>();
+            rule.color = new Color(1f, 0.84f, 0f, 0.8f);
+            rule.raycastTarget = false;
+            MakeText(canvasGo.transform, "20 maps. 200 levels. Survive.", new Vector2(0, -118),
                 new Vector2(700, 30), TextAnchor.UpperCenter).fontSize = 22;
-            _coinsText = MakeText(canvasGo.transform, "Coins: 0", new Vector2(0, -150),
+            _coinsText = MakeText(canvasGo.transform, "Coins: 0", new Vector2(0, -152),
                 new Vector2(700, 30), TextAnchor.UpperCenter);
 
-            _selectedMapText = MakeText(canvasGo.transform, "", new Vector2(0, -185),
+            _selectedMapText = MakeText(canvasGo.transform, "", new Vector2(0, -184),
                 new Vector2(700, 30), TextAnchor.UpperCenter);
 
-            // Map grid: 4 columns x 5 rows. First row at -250 so it clears
-            // the map-info line above it (build 14: the two overlapped).
+            MakeSectionHeader(canvasGo.transform, "MAPS", new Vector2(0, -222));
+
+            // Map grid: 4 columns x 5 rows. First row at -256 so it clears
+            // the section rule above it; last row ends at -566.
             for (int i = 0; i < MapData.All.Count; i++)
             {
                 var map = MapData.All[i];
                 int col = i % 4, row = i / 4;
                 var btn = MakeButton(canvasGo.transform, ShortName(map.Name),
-                    new Vector2(-255 + col * 170, -250 - row * 64), new Vector2(160, 54),
+                    new Vector2(-255 + col * 170, -256 - row * 64), new Vector2(160, 54),
                     () => { _selectedMap = map.Id; Refresh(); });
                 _mapButtons.Add(btn);
             }
+
+            MakeSectionHeader(canvasGo.transform, "LEVELS", new Vector2(0, -578));
 
             // Level row: 10 levels for the selected map.
             for (int lvl = 1; lvl <= LevelData.LevelsPerMap; lvl++)
             {
                 int level = lvl;
                 var btn = MakeButton(canvasGo.transform, level.ToString(),
-                    new Vector2(-297 + (lvl - 1) * 66, -590), new Vector2(58, 58),
+                    new Vector2(-297 + (lvl - 1) * 66, -614), new Vector2(58, 58),
                     () => StartLevel(_selectedMap, level));
                 _levelButtons.Add(btn);
             }
 
-            MakeButton(canvasGo.transform, "PLAY LEVEL", new Vector2(0, -680), new Vector2(300, 64),
+            MakeButton(canvasGo.transform, "PLAY LEVEL", new Vector2(0, -690), new Vector2(300, 64),
                 () => StartLevel(_selectedMap, 1));
-            MakeButton(canvasGo.transform, "ENDLESS", new Vector2(0, -760), new Vector2(300, 64),
+            MakeButton(canvasGo.transform, "ENDLESS", new Vector2(0, -772), new Vector2(300, 64),
                 () =>
                 {
-                    GameManager.Instance.StartEndless(_selectedMap);
-                    HideMenu();
+                    if (TryStart(() => GameManager.Instance.StartEndless(_selectedMap))) HideMenu();
                 });
 
             // Modes (build 2): each starts through the LevelDirector, which
             // self-bootstraps the run. Parent may switch these to the thin
             // GameManager wrappers (StartTimed etc.) — same behaviour.
-            _modeText = MakeText(canvasGo.transform, "MODES", new Vector2(0, -815),
+            // Font 18 (not 20): the daily map + mutation line is long and
+            // must fit one 700-wide line without wrapping/clipping.
+            _modeText = MakeText(canvasGo.transform, "MODES", new Vector2(0, -854),
                 new Vector2(700, 26), TextAnchor.UpperCenter);
-            _modeText.fontSize = 20;
+            _modeText.fontSize = 18;
             _modeText.color = new Color(1f, 0.84f, 0f);
-            MakeButton(canvasGo.transform, "TIMED 5:00", new Vector2(-235, -860), new Vector2(200, 50),
+            MakeButton(canvasGo.transform, "TIMED 5:00", new Vector2(-235, -898), new Vector2(200, 50),
                 () => StartModeTimed());
-            MakeButton(canvasGo.transform, "DEFEND", new Vector2(0, -860), new Vector2(200, 50),
+            MakeButton(canvasGo.transform, "DEFEND", new Vector2(0, -898), new Vector2(200, 50),
                 () => StartModeDefend());
-            MakeButton(canvasGo.transform, "ESCORT", new Vector2(235, -860), new Vector2(200, 50),
+            MakeButton(canvasGo.transform, "ESCORT", new Vector2(235, -898), new Vector2(200, 50),
                 () => StartModeEscort());
-            MakeButton(canvasGo.transform, "BOSS RUSH", new Vector2(-235, -920), new Vector2(200, 50),
+            MakeButton(canvasGo.transform, "BOSS RUSH", new Vector2(-235, -958), new Vector2(200, 50),
                 () => StartModeBossRush());
-            MakeButton(canvasGo.transform, "HARDCORE", new Vector2(0, -920), new Vector2(200, 50),
+            MakeButton(canvasGo.transform, "HARDCORE", new Vector2(0, -958), new Vector2(200, 50),
                 () => StartModeHardcore());
-            MakeButton(canvasGo.transform, "DAILY", new Vector2(235, -920), new Vector2(200, 50),
+            MakeButton(canvasGo.transform, "DAILY", new Vector2(235, -958), new Vector2(200, 50),
                 () => StartModeDaily());
+
+            MakeSectionHeader(canvasGo.transform, "CHARACTER", new Vector2(0, -1020));
 
             // Character creator. Two lines at a smaller size: the one-line
             // version ran off the right edge of the screen (build 14).
-            _creatorText = MakeText(canvasGo.transform, "", new Vector2(0, -985),
+            // Starts at -1058 so it clears the CHARACTER section rule at -1048.
+            _creatorText = MakeText(canvasGo.transform, "", new Vector2(0, -1058),
                 new Vector2(700, 44), TextAnchor.UpperCenter);
             _creatorText.fontSize = 18;
-            MakeButton(canvasGo.transform, "Skin", new Vector2(-240, -1040), new Vector2(140, 54),
+            MakeButton(canvasGo.transform, "Skin", new Vector2(-240, -1112), new Vector2(140, 54),
                 () => Cycle(SkinTones, () => SaveSystem.Instance.Character.SkinTone,
                     v => SaveSystem.Instance.Character.SkinTone = v));
-            MakeButton(canvasGo.transform, "Hair", new Vector2(-80, -1040), new Vector2(140, 54),
+            MakeButton(canvasGo.transform, "Hair", new Vector2(-80, -1112), new Vector2(140, 54),
                 () => Cycle(HairColors, () => SaveSystem.Instance.Character.HairColor,
                     v => SaveSystem.Instance.Character.HairColor = v));
-            MakeButton(canvasGo.transform, "Outfit", new Vector2(80, -1040), new Vector2(140, 54),
+            MakeButton(canvasGo.transform, "Outfit", new Vector2(80, -1112), new Vector2(140, 54),
                 () => Cycle(OutfitColors, () => SaveSystem.Instance.Character.OutfitColor,
                     v => SaveSystem.Instance.Character.OutfitColor = v));
-            MakeButton(canvasGo.transform, "Style", new Vector2(240, -1040), new Vector2(140, 54),
+            MakeButton(canvasGo.transform, "Style", new Vector2(240, -1112), new Vector2(140, 54),
                 () =>
                 {
                     var c = SaveSystem.Instance.Character;
@@ -197,10 +268,12 @@ namespace TheLastBullet.UI
                     Refresh();
                 });
 
+            MakeSectionHeader(canvasGo.transform, "SETTINGS", new Vector2(0, -1178));
+
             // Settings.
-            _settingsText = MakeText(canvasGo.transform, "", new Vector2(0, -1100),
+            _settingsText = MakeText(canvasGo.transform, "", new Vector2(0, -1216),
                 new Vector2(700, 30), TextAnchor.UpperCenter);
-            MakeButton(canvasGo.transform, "Quality", new Vector2(-90, -1150), new Vector2(160, 54),
+            MakeButton(canvasGo.transform, "Quality", new Vector2(-90, -1256), new Vector2(160, 54),
                 () =>
                 {
                     var save = SaveSystem.Instance;
@@ -209,7 +282,7 @@ namespace TheLastBullet.UI
                     save.Save();
                     Refresh();
                 });
-            MakeButton(canvasGo.transform, "Mute", new Vector2(90, -1150), new Vector2(160, 54),
+            MakeButton(canvasGo.transform, "Mute", new Vector2(90, -1256), new Vector2(160, 54),
                 () =>
                 {
                     var audio = Audio.SynthAudio.Instance;
@@ -218,7 +291,7 @@ namespace TheLastBullet.UI
                 });
 
             // Progression panel (text only): streak, bestiary, drone, today's missions.
-            _progressionText = MakeText(canvasGo.transform, "", new Vector2(0, -1210),
+            _progressionText = MakeText(canvasGo.transform, "", new Vector2(0, -1320),
                 new Vector2(700, 60), TextAnchor.UpperCenter);
             _progressionText.fontSize = 18;
         }
@@ -236,8 +309,7 @@ namespace TheLastBullet.UI
         {
             var profile = SaveSystem.Instance.Profile;
             if (level > profile.UnlockedLevel(map)) return; // locked
-            GameManager.Instance.StartCampaignLevel(map, level);
-            HideMenu();
+            if (TryStart(() => GameManager.Instance.StartCampaignLevel(map, level))) HideMenu();
         }
 
         private LevelDirector ModeDirector()
@@ -250,32 +322,28 @@ namespace TheLastBullet.UI
         {
             var ld = ModeDirector();
             if (ld == null) return;
-            ld.StartTimed(MapData.Get(_selectedMap), LevelDirector.DefaultTimedSeconds);
-            HideMenu();
+            if (TryStart(() => ld.StartTimed(MapData.Get(_selectedMap), LevelDirector.DefaultTimedSeconds))) HideMenu();
         }
 
         private void StartModeDefend()
         {
             var ld = ModeDirector();
             if (ld == null) return;
-            ld.StartDefendPoint(MapData.Get(_selectedMap));
-            HideMenu();
+            if (TryStart(() => ld.StartDefendPoint(MapData.Get(_selectedMap)))) HideMenu();
         }
 
         private void StartModeEscort()
         {
             var ld = ModeDirector();
             if (ld == null) return;
-            ld.StartEscort(MapData.Get(_selectedMap));
-            HideMenu();
+            if (TryStart(() => ld.StartEscort(MapData.Get(_selectedMap)))) HideMenu();
         }
 
         private void StartModeBossRush()
         {
             var ld = ModeDirector();
             if (ld == null) return;
-            ld.StartBossRush(MapData.Get(_selectedMap));
-            HideMenu();
+            if (TryStart(() => ld.StartBossRush(MapData.Get(_selectedMap)))) HideMenu();
         }
 
         private void StartModeHardcore()
@@ -285,16 +353,14 @@ namespace TheLastBullet.UI
             // Hardcore runs the hardest level unlocked on the selected map.
             int level = Mathf.Clamp(SaveSystem.Instance.Profile.UnlockedLevel(_selectedMap),
                 1, LevelData.LevelsPerMap);
-            ld.StartHardcore(MapData.Get(_selectedMap), level);
-            HideMenu();
+            if (TryStart(() => ld.StartHardcore(MapData.Get(_selectedMap), level))) HideMenu();
         }
 
         private void StartModeDaily()
         {
             var ld = ModeDirector();
             if (ld == null) return;
-            ld.StartDailyChallenge();
-            HideMenu();
+            if (TryStart(() => ld.StartDailyChallenge())) HideMenu();
         }
 
         private void Refresh()
@@ -305,6 +371,16 @@ namespace TheLastBullet.UI
             var map = MapData.Get(_selectedMap);
             _selectedMapText.text = $"{map.Name}  —  {map.ArenaWidth:0}m x {map.ArenaHeight:0}m" +
                 (map.IsDark ? "  (Night)" : "") + (map.IsOutdoor ? "  (Outdoor)" : "");
+            // The selected map's button gets a gold-tinted face so the
+            // current pick is obvious at a glance.
+            for (int i = 0; i < _mapButtons.Count; i++)
+            {
+                var img = _mapButtons[i].GetComponent<Image>();
+                if (img != null)
+                    img.color = MapData.All[i].Id == _selectedMap
+                        ? new Color(0.45f, 0.36f, 0.08f, 0.98f)
+                        : new Color(0.28f, 0.28f, 0.36f, 0.98f);
+            }
             int unlocked = profile.UnlockedLevel(_selectedMap);
             for (int i = 0; i < _levelButtons.Count; i++)
             {
@@ -368,16 +444,91 @@ namespace TheLastBullet.UI
             return tmp;
         }
 
+        /// <summary>Gold section header: small gold caps label with a thin
+        /// gold rule underneath. Gives the menu its MAPS / LEVELS / MODES /
+        /// CHARACTER / SETTINGS structure instead of one flat button wall.</summary>
+        private void MakeSectionHeader(Transform parent, string label, Vector2 pos)
+        {
+            var txt = MakeText(parent, label, pos, new Vector2(700, 26), TextAnchor.UpperCenter);
+            txt.fontSize = 20;
+            txt.color = new Color(1f, 0.84f, 0f);
+            var ruleGo = new GameObject("SectionRule");
+            ruleGo.transform.SetParent(parent, false);
+            var ruleRt = ruleGo.AddComponent<RectTransform>();
+            ruleRt.anchorMin = new Vector2(0.5f, 1f); ruleRt.anchorMax = new Vector2(0.5f, 1f);
+            ruleRt.anchoredPosition = new Vector2(0, pos.y - 28);
+            ruleRt.sizeDelta = new Vector2(560, 2);
+            ruleRt.pivot = new Vector2(0.5f, 1f);
+            var rule = ruleGo.AddComponent<Image>();
+            rule.color = new Color(1f, 0.84f, 0f, 0.35f);
+            rule.raycastTarget = false;
+        }
+
+        /// <summary>Procedural vertical gradient texture (top colour to
+        /// bottom colour). No image assets in the repo.</summary>
+        private static Texture2D MakeVerticalGradientTexture(Color top, Color bottom, int width, int height)
+        {
+            var tex = new Texture2D(width, height, TextureFormat.RGBA32, false);
+            var pixels = new Color[width * height];
+            for (int y = 0; y < height; y++)
+            {
+                float t = (float)y / (height - 1);
+                Color row = Color.Lerp(bottom, top, t);
+                for (int x = 0; x < width; x++) pixels[y * width + x] = row;
+            }
+            tex.SetPixels(pixels);
+            tex.Apply();
+            return tex;
+        }
+
+        /// <summary>Procedural vignette texture: transparent in the centre,
+        /// darkening smoothly towards the edges. Applied as a full-screen
+        /// overlay over the gradient backdrop.</summary>
+        private static Texture2D MakeVignetteTexture(int size)
+        {
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+            var pixels = new Color[size * size];
+            float half = size / 2f;
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = (x + 0.5f - half) / half;
+                    float dy = (y + 0.5f - half) / half;
+                    float d = Mathf.Sqrt(dx * dx + dy * dy);
+                    float a = Mathf.Clamp01((d - 0.55f) / 0.45f) * 0.55f;
+                    pixels[y * size + x] = new Color(0f, 0f, 0f, a);
+                }
+            }
+            tex.SetPixels(pixels);
+            tex.Apply();
+            return tex;
+        }
+
         private Button MakeButton(Transform parent, string label, Vector2 anchoredPos, Vector2 size,
             UnityEngine.Events.UnityAction onClick)
         {
+            // Thin gold border behind the face (created first so it renders
+            // behind; the face is 6px smaller on each axis, leaving a 3px
+            // gold frame). Flat dark-grey buttons were the old look.
+            var borderGo = new GameObject("ButtonBorder_" + label);
+            borderGo.transform.SetParent(parent, false);
+            var borderRt = borderGo.AddComponent<RectTransform>();
+            borderRt.anchorMin = new Vector2(0.5f, 1f); borderRt.anchorMax = new Vector2(0.5f, 1f);
+            borderRt.anchoredPosition = anchoredPos;
+            borderRt.sizeDelta = new Vector2(size.x + 6f, size.y + 6f);
+            borderRt.pivot = new Vector2(0.5f, 1f);
+            var border = borderGo.AddComponent<Image>();
+            border.color = new Color(1f, 0.84f, 0f, 0.75f);
+            border.raycastTarget = false;
+
             var go = new GameObject("Button_" + label);
             go.transform.SetParent(parent, false);
             var rt = go.AddComponent<RectTransform>();
             rt.anchorMin = new Vector2(0.5f, 1f); rt.anchorMax = new Vector2(0.5f, 1f);
             rt.anchoredPosition = anchoredPos; rt.sizeDelta = size;
             var img = go.AddComponent<Image>();
-            img.color = new Color(0.25f, 0.25f, 0.32f, 0.95f);
+            img.color = new Color(0.28f, 0.28f, 0.36f, 0.98f);
             var btn = go.AddComponent<Button>();
             btn.onClick.AddListener(onClick);
             var textGo = new GameObject("Label");

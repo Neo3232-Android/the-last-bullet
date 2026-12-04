@@ -28,6 +28,12 @@ namespace TheLastBullet.UI
         private Text _superPerkLabel;
         private bool _shown;
 
+        /// <summary>Whether the HUD canvas is currently shown. Used by the
+        /// menu's safety net so it can re-hide a HUD that leaked into the
+        /// menu (build 18: health bar, coins, pause and build buttons sat
+        /// on top of the menu).</summary>
+        public bool IsShown => _shown;
+
         public void Show() { _shown = true; if (_canvas != null) _canvas.gameObject.SetActive(true); }
         public void Hide() { _shown = false; if (_canvas != null) _canvas.gameObject.SetActive(false); }
 
@@ -47,6 +53,10 @@ namespace TheLastBullet.UI
             var scaler = canvasGo.AddComponent<CanvasScaler>();
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
             scaler.referenceResolution = new Vector2(720, 1280);
+            // Match width so the HUD fits the phone's width exactly; the
+            // old match 0.5 scaled ~1.95x on a tall phone and pushed HUD
+            // elements off the right edge.
+            scaler.matchWidthOrHeight = 0f;
             canvasGo.AddComponent<GraphicRaycaster>();
 
             // Top-left: health bar + XP bar.
